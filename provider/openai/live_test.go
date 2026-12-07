@@ -3,6 +3,7 @@ package openai
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/lf4096/koine"
@@ -35,6 +36,87 @@ func TestLiveChatStream(t *testing.T) {
 	}
 	if resp.Usage.OutputTokens == 0 {
 		t.Errorf("usage not populated: %#v", resp.Usage)
+	}
+}
+
+func TestLiveChatToolChain(t *testing.T) {
+	d := New(liveOpts(t)...).ChatCompletionsModel(testenv.Get("KOINE_TEST_OPENAI_CHAT_MODEL", "gpt-4.1-mini"))
+	ctx := context.Background()
+	next := map[string]string{"alpha": "next key: beta", "beta": "next key: gamma", "gamma": "DONE, the value is 42"}
+	req := &koine.LanguageRequest{
+		MaxTokens: 2048,
+		Tools: []koine.Tool{{
+			Name:        "lookup",
+			Description: "Look up a key; the result names the next key or says DONE with the value",
+			InputSchema: map[string]any{
+				"type":       "object",
+				"properties": map[string]any{"key": map[string]any{"type": "string"}},
+				"required":   []string{"key"},
+			},
+		}},
+		Messages: []koine.Message{koine.UserText("Call lookup with key alpha. Each result names the next key; look it up with one call per step until a result says DONE, then reply with only the value.")},
+	}
+	steps := 0
+	for {
+		resp, err := d.Complete(ctx, req)
+		if err != nil {
+			t.Fatalf("step %d: %v", steps+1, err)
+		}
+		calls := resp.Message.ToolUses()
+		if len(calls) == 0 {
+			if steps < 3 || !strings.Contains(resp.Message.Text(), "42") {
+				t.Fatalf("answer %q after %d tool steps, want 42 after 3", resp.Message.Text(), steps)
+			}
+			return
+		}
+		if steps++; steps > 5 {
+			t.Fatalf("still calling tools after %d steps", steps)
+		}
+		req.Messages = append(req.Messages, resp.Message)
+		for _, call := range calls {
+			var in struct{ Key string }
+			if err := json.Unmarshal(call.Input, &in); err != nil {
+				t.Fatal(err)
+			}
+			req.Messages = append(req.Messages, koine.ToolResultText(call.ID, next[in.Key], false))
+		}
+	}
+}
+
+func TestLiveChatParallelTools(t *testing.T) {
+	d := New(liveOpts(t)...).ChatCompletionsModel(testenv.Get("KOINE_TEST_OPENAI_CHAT_MODEL", "gpt-4.1-mini"))
+	ctx := context.Background()
+	req := &koine.LanguageRequest{
+		MaxTokens: 2048,
+		Tools: []koine.Tool{{
+			Name:        "get_weather",
+			Description: "Get current weather for a city",
+			InputSchema: map[string]any{
+				"type":       "object",
+				"properties": map[string]any{"city": map[string]any{"type": "string"}},
+				"required":   []string{"city"},
+			},
+		}},
+		Messages: []koine.Message{koine.UserText("Get the weather for Paris, Tokyo and Lima with three tool calls in one response, then summarize in one sentence.")},
+	}
+	resp, err := d.Complete(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := resp.Message.ToolUses()
+	if len(calls) < 2 {
+		t.Fatalf("want parallel tool calls, got %d: %#v", len(calls), resp.Message)
+	}
+	req.Messages = append(req.Messages, resp.Message)
+	for _, call := range calls {
+		req.Messages = append(req.Messages, koine.ToolResultText(call.ID, "sunny, 22C", false))
+	}
+	resp2, err := d.Complete(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp2.Message.Text() == "" {
+		t.Errorf("empty answer, stop %q: %#v", resp2.StopReason, resp2.Message)
 	}
 }
 

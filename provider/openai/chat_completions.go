@@ -36,11 +36,12 @@ func (m *ChatCompletionsModel) Capabilities() koine.LanguageCapabilities {
 // toolState assembles one streamed tool call; Chat Completions deltas carry
 // no block structure, so the provider synthesizes koine block indices itself.
 type toolState struct {
-	id    string
-	name  string
-	args  strings.Builder
-	index int
-	ended bool
+	id           string
+	name         string
+	args         strings.Builder
+	extraContent json.RawMessage
+	index        int
+	ended        bool
 }
 
 // Complete performs one Chat Completions call and returns the final response.
@@ -156,6 +157,9 @@ func (m *ChatCompletionsModel) Stream(ctx context.Context, req *koine.LanguageRe
 						st.name = tc.Function.Name
 					}
 				}
+				if extraContent := tc.JSON.ExtraFields[extraContentField].Raw(); extraContent != "" && extraContent != "null" {
+					st.extraContent = json.RawMessage(extraContent)
+				}
 				if tc.Function.Arguments != "" {
 					st.args.WriteString(tc.Function.Arguments)
 					pending = append(pending, koine.Event{
@@ -181,6 +185,10 @@ func (m *ChatCompletionsModel) Stream(ctx context.Context, req *koine.LanguageRe
 // stream reasoning in; each vendor uses one and replay must send it back
 // under the same name.
 var reasoningFields = []string{"reasoning_content", "reasoning"}
+
+// extraContentField is the tool-call field OpenAI-compatible vendors put their
+// own data in; some reject the next request unless it comes back on that call.
+const extraContentField = "extra_content"
 
 func reasoningDelta(delta openai.ChatCompletionChunkChoiceDelta) (name, text string, ok bool) {
 	for _, candidate := range reasoningFields {

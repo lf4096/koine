@@ -214,6 +214,114 @@ func TestChatReasoningReplay(t *testing.T) {
 	}
 }
 
+func TestChatToolExtraContentRoundTrip(t *testing.T) {
+	const extraContent = `{"vendor":{"token":"opaque-1"}}`
+	start := `{"index":0,"id":"call_1","type":"function","function":{"name":"lookup","arguments":""}%s}`
+	args := `{"index":0,"function":{"arguments":"{\"key\":\"alpha\"}"}%s}`
+	cases := []struct{ name, first, later string }{
+		{"on the call's first delta", `,"extra_content":` + extraContent, ``},
+		{"on a later delta of the call", ``, `,"extra_content":` + extraContent},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			server := chatServer(t, new(json.RawMessage),
+				chatChunk(`"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[`+fmt.Sprintf(start, c.first)+`]},"finish_reason":null}]`),
+				chatChunk(`"choices":[{"index":0,"delta":{"tool_calls":[`+fmt.Sprintf(args, c.later)+`]},"finish_reason":null}]`),
+				chatChunk(`"choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"id":"call_2","type":"function","function":{"name":"lookup","arguments":"{\"key\":\"beta\"}"}}]},"finish_reason":null}]`),
+				chatChunk(`"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]`),
+			)
+			d := New(WithAPIKey("test"), WithBaseURL(server.URL)).ChatCompletionsModel("gemini-test")
+			resp, err := d.Complete(context.Background(), &koine.LanguageRequest{Messages: []koine.Message{koine.UserText("hi")}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			first, second := resp.Message.Blocks[0].(*koine.ToolUseBlock), resp.Message.Blocks[1].(*koine.ToolUseBlock)
+			if first.Raw == nil || first.Raw.Provider != Name || string(first.Raw.JSON) != `{"extra_content":`+extraContent+`}` {
+				t.Errorf("first call raw = %#v", first.Raw)
+			}
+			if second.Raw != nil {
+				t.Errorf("second call raw = %s, want none", second.Raw.JSON)
+			}
+
+			var body json.RawMessage
+			next := chatServer(t, &body, chatChunk(`"choices":[{"index":0,"delta":{"content":"done"},"finish_reason":"stop"}]`))
+			_, err = New(WithAPIKey("test"), WithBaseURL(next.URL)).ChatCompletionsModel("gemini-test").Complete(context.Background(), &koine.LanguageRequest{
+				Messages: []koine.Message{
+					koine.UserText("hi"),
+					resp.Message,
+					{Role: koine.RoleTool, Blocks: koine.Blocks{
+						&koine.ToolResultBlock{ToolUseID: "call_1", Content: koine.Blocks{&koine.TextBlock{Text: "next key: gamma"}}},
+						&koine.ToolResultBlock{ToolUseID: "call_2", Content: koine.Blocks{&koine.TextBlock{Text: "DONE"}}},
+					}},
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var req struct {
+				Messages []struct {
+					ToolCalls []map[string]json.RawMessage `json:"tool_calls"`
+				} `json:"messages"`
+			}
+			if err := json.Unmarshal(body, &req); err != nil {
+				t.Fatal(err)
+			}
+			calls := req.Messages[1].ToolCalls
+			if len(calls) != 2 || string(calls[0]["extra_content"]) != extraContent {
+				t.Fatalf("resent tool calls = %v, want the first carrying %s", calls, extraContent)
+			}
+			if got, ok := calls[1]["extra_content"]; ok {
+				t.Errorf("second call resent extra_content %s, want none", got)
+			}
+		})
+	}
+}
+
+func TestChatToolExtraContentReplay(t *testing.T) {
+	raw := func(provider, json string) *koine.ProviderRaw {
+		return &koine.ProviderRaw{Provider: provider, JSON: []byte(json)}
+	}
+	cases := []struct {
+		name string
+		raw  *koine.ProviderRaw
+		want string
+	}{
+		{"own raw", raw(Name, `{"extra_content":{"vendor":{"token":"opaque-2"}}}`), `{"vendor":{"token":"opaque-2"}}`},
+		{"responses item", raw(Name, `{"type":"function_call","call_id":"call_1","name":"f","arguments":"{}"}`), ``},
+		{"other provider", raw("gemini", `{"extra_content":{"vendor":{"token":"opaque-3"}}}`), ``},
+		{"no raw", nil, ``},
+	}
+	for _, c := range cases {
+		params, _, err := encodeChatRequest("gemini-test", &koine.LanguageRequest{
+			Messages: []koine.Message{
+				koine.UserText("hi"),
+				{Role: koine.RoleAssistant, Blocks: koine.Blocks{
+					&koine.ThinkingBlock{Text: "R1", Raw: raw(Name, `{"reasoning_content":"R1"}`)},
+					&koine.ToolUseBlock{ID: "call_1", Name: "f", Input: json.RawMessage(`{}`), Raw: c.raw},
+				}},
+				koine.ToolResultText("call_1", "ok", false),
+			},
+		})
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		data, err := json.Marshal(params.Messages[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var msg struct {
+			ReasoningContent string                       `json:"reasoning_content"`
+			ToolCalls        []map[string]json.RawMessage `json:"tool_calls"`
+		}
+		if err := json.Unmarshal(data, &msg); err != nil {
+			t.Fatal(err)
+		}
+		if got := string(msg.ToolCalls[0]["extra_content"]); got != c.want || msg.ReasoningContent != "R1" {
+			t.Errorf("%s: extra_content = %q, reasoning_content = %q, want %q and R1 (message %s)", c.name, got, msg.ReasoningContent, c.want, data)
+		}
+	}
+}
+
 func TestChatEncodeRequestWire(t *testing.T) {
 	var body json.RawMessage
 	server := chatServer(t, &body, chatFixture...)

@@ -171,15 +171,17 @@ func encodeChatAssistant(m koine.Message, replayReasoning bool) ([]openai.ChatCo
 			// OpenAI assistant turns cannot carry images; drop them like foreign
 			// thinking so cross-provider replay degrades instead of failing.
 		case *koine.ToolUseBlock:
-			p.ToolCalls = append(p.ToolCalls, openai.ChatCompletionMessageToolCallUnionParam{
-				OfFunction: &openai.ChatCompletionMessageFunctionToolCallParam{
-					ID: blk.ID,
-					Function: openai.ChatCompletionMessageFunctionToolCallFunctionParam{
-						Name:      blk.Name,
-						Arguments: callArguments(string(blk.Input)),
-					},
+			call := &openai.ChatCompletionMessageFunctionToolCallParam{
+				ID: blk.ID,
+				Function: openai.ChatCompletionMessageFunctionToolCallFunctionParam{
+					Name:      blk.Name,
+					Arguments: callArguments(string(blk.Input)),
 				},
-			})
+			}
+			if extraContent, ok := rawFields(blk.Raw)[extraContentField]; ok {
+				call.SetExtraFields(map[string]any{extraContentField: extraContent})
+			}
+			p.ToolCalls = append(p.ToolCalls, openai.ChatCompletionMessageToolCallUnionParam{OfFunction: call})
 		default:
 			return nil, fmt.Errorf("unsupported assistant block %q", b.BlockType())
 		}
@@ -221,22 +223,26 @@ func encodeChatUser(m koine.Message) ([]openai.ChatCompletionMessageParamUnion, 
 	return []openai.ChatCompletionMessageParamUnion{openai.UserMessage(parts)}, nil
 }
 
-// Raw under this provider can also be a Responses item; only a reasoning
-// field replays on Chat Completions.
 func reasoningFromRaw(raw *koine.ProviderRaw) (name, text string, ok bool) {
-	if raw == nil || raw.Provider != Name {
-		return "", "", false
-	}
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw.JSON, &fields) != nil {
-		return "", "", false
-	}
-	for key, value := range fields {
+	for key, value := range rawFields(raw) {
 		if slices.Contains(reasoningFields, key) && json.Unmarshal(value, &text) == nil {
 			return key, text, true
 		}
 	}
 	return "", "", false
+}
+
+// Raw under this provider can also be a Responses item, so callers take only
+// the fields this adapter writes, by name.
+func rawFields(raw *koine.ProviderRaw) map[string]json.RawMessage {
+	if raw == nil || raw.Provider != Name {
+		return nil
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw.JSON, &fields) != nil {
+		return nil
+	}
+	return fields
 }
 
 func decodeChatResponse(acc *openai.ChatCompletionAccumulator, field, reasoning string, tools map[int64]*toolState, toolOrder []int64, finish string, usage koine.Usage) *koine.LanguageResponse {
@@ -255,7 +261,12 @@ func decodeChatResponse(acc *openai.ChatCompletionAccumulator, field, reasoning 
 	}
 	for _, i := range toolOrder {
 		st := tools[i]
-		out.Blocks = append(out.Blocks, &koine.ToolUseBlock{ID: st.id, Name: st.name, Input: json.RawMessage(callArguments(st.args.String()))})
+		block := &koine.ToolUseBlock{ID: st.id, Name: st.name, Input: json.RawMessage(callArguments(st.args.String()))}
+		if st.extraContent != nil {
+			raw, _ := json.Marshal(map[string]json.RawMessage{extraContentField: st.extraContent})
+			block.Raw = &koine.ProviderRaw{Provider: Name, JSON: raw}
+		}
+		out.Blocks = append(out.Blocks, block)
 	}
 	return &koine.LanguageResponse{
 		Message:    out,
