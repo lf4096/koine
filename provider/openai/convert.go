@@ -59,10 +59,13 @@ func reasoningEffort(t *koine.Thinking) (koine.ThinkingEffort, error) {
 	return t.Effort, nil
 }
 
-func extraBody(o LanguageOptions) []option.RequestOption {
+func extras(o LanguageOptions) []option.RequestOption {
 	var reqOpts []option.RequestOption
 	for k, v := range o.ExtraBody {
 		reqOpts = append(reqOpts, option.WithJSONSet(k, v))
+	}
+	for k, v := range o.ExtraHeaders {
+		reqOpts = append(reqOpts, option.WithHeader(k, v))
 	}
 	return reqOpts
 }
@@ -174,7 +177,7 @@ func encodeResponsesRequest(model string, req *koine.LanguageRequest) (responses
 	if req.ToolChoice != nil {
 		params.ToolChoice = encodeResponsesToolChoice(req.ToolChoice)
 	}
-	return params, extraBody(o), nil
+	return params, extras(o), nil
 }
 
 func encodeResponsesFormat(rf *koine.ResponseFormat) responses.ResponseFormatTextConfigUnionParam {

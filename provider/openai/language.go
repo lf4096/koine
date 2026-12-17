@@ -25,9 +25,14 @@ type LanguageOptions struct {
 	// under its vendor field, for compatible endpoints that reject the field
 	// in input messages. Chat Completions only.
 	NoReasoningReplay bool
-	// ExtraBody merges additional top-level fields into the request body
-	// (e.g. vendor thinking switches like enable_thinking).
+	// ExtraBody sets request body fields koine does not model (e.g. vendor
+	// thinking switches like enable_thinking). A key is a path, with dots
+	// between nested object keys or array indices; the value replaces
+	// whatever is at that path, a field koine sets included.
 	ExtraBody map[string]any
+	// ExtraHeaders sets headers on this request, replacing any of the same
+	// name the client sends.
+	ExtraHeaders map[string]string
 }
 
 // LanguageModel speaks the OpenAI Responses protocol for one model.

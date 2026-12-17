@@ -90,6 +90,58 @@ func TestStreamThroughGateway(t *testing.T) {
 	}
 }
 
+func TestExtraBodyAndHeadersWire(t *testing.T) {
+	var body json.RawMessage
+	var header http.Header
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode request body: %v", err)
+		}
+		header = r.Header.Clone()
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Hi\"}]},\"finishReason\":\"STOP\",\"index\":0}]}\r\n\r\n")
+	}))
+	defer server.Close()
+
+	p, err := New(context.Background(), WithBaseURL(server.URL), WithAPIVersion("v1"), WithHeader("Authorization", "Bearer test-key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := p.LanguageModel("gemini-test").Stream(context.Background(), &koine.LanguageRequest{
+		MaxTokens: 100,
+		Messages:  []koine.Message{koine.UserText("hi")},
+		ProviderOptions: map[string]any{Name: LanguageOptions{
+			ExtraBody:    map[string]any{"generationConfig": map[string]any{"temperature": 0.5}},
+			ExtraHeaders: map[string]string{"X-Extra": "1", "Authorization": "Bearer other"},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for stream.Next() {
+	}
+	if err := stream.Err(); err != nil {
+		t.Fatalf("stream: %v", err)
+	}
+	stream.Close()
+
+	var wire struct {
+		GenerationConfig struct {
+			MaxOutputTokens int     `json:"maxOutputTokens"`
+			Temperature     float64 `json:"temperature"`
+		} `json:"generationConfig"`
+	}
+	if err := json.Unmarshal(body, &wire); err != nil {
+		t.Fatalf("decode wire: %v\n%s", err, body)
+	}
+	if wire.GenerationConfig.MaxOutputTokens != 100 || wire.GenerationConfig.Temperature != 0.5 {
+		t.Errorf("generationConfig = %+v; want the ExtraBody map merged into koine's", wire.GenerationConfig)
+	}
+	if header.Get("X-Extra") != "1" || header.Get("Authorization") != "Bearer other" {
+		t.Errorf("X-Extra = %q, Authorization = %q; want the extra headers over the provider's", header.Get("X-Extra"), header.Get("Authorization"))
+	}
+}
+
 func TestEmbedSplitsBatch(t *testing.T) {
 	var bodies []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

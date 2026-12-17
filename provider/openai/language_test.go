@@ -37,6 +37,25 @@ func responsesServer(t *testing.T, capture *json.RawMessage, events ...string) *
 	return server
 }
 
+func captureServer(t *testing.T, path string, body *json.RawMessage, header *http.Header, events ...string) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != path {
+			t.Errorf("path = %q, want %s", r.URL.Path, path)
+		}
+		if err := json.NewDecoder(r.Body).Decode(body); err != nil {
+			t.Errorf("decode request body: %v", err)
+		}
+		*header = r.Header.Clone()
+		w.Header().Set("Content-Type", "text/event-stream")
+		for _, e := range events {
+			fmt.Fprint(w, e)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
 func responsesEvent(payload string) string {
 	var head struct {
 		Type string `json:"type"`
@@ -404,6 +423,48 @@ func TestResponsesEncodeRequestWire(t *testing.T) {
 	}
 	if it := items[10]; it.Role != "developer" || string(it.Content) != `"units"` {
 		t.Errorf("input[10] = %s, want a developer message with plain text", wire.Input[10])
+	}
+}
+
+func TestResponsesExtraBodyAndHeadersWire(t *testing.T) {
+	var body json.RawMessage
+	var header http.Header
+	server := captureServer(t, "/responses", &body, &header, responsesFixture...)
+	stream, err := newTestModel(server.URL).Stream(context.Background(), &koine.LanguageRequest{
+		MaxTokens: 300,
+		Messages:  []koine.Message{koine.UserText("hi")},
+		ProviderOptions: map[string]any{Name: LanguageOptions{
+			ExtraBody:    map[string]any{"max_output_tokens": 7, "metadata.tag": "t1"},
+			ExtraHeaders: map[string]string{"X-Extra": "1"},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for stream.Next() {
+	}
+	if err := stream.Err(); err != nil {
+		t.Fatalf("stream: %v", err)
+	}
+	stream.Close()
+
+	var wire struct {
+		MaxOutputTokens int `json:"max_output_tokens"`
+		Metadata        struct {
+			Tag string `json:"tag"`
+		} `json:"metadata"`
+	}
+	if err := json.Unmarshal(body, &wire); err != nil {
+		t.Fatal(err)
+	}
+	if wire.MaxOutputTokens != 7 {
+		t.Errorf("max_output_tokens = %d, want the ExtraBody value over koine's", wire.MaxOutputTokens)
+	}
+	if wire.Metadata.Tag != "t1" {
+		t.Errorf("metadata = %+v, want the dotted key nested", wire.Metadata)
+	}
+	if header.Get("X-Extra") != "1" {
+		t.Errorf("X-Extra = %q", header.Get("X-Extra"))
 	}
 }
 

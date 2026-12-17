@@ -27,7 +27,11 @@ The four providers are protocol adapters, not per-vendor bindings, so they cover
 - **`gemini`** — the Gemini API.
 - **`vertex`** — the same wire format as gemini, spoken through Vertex AI paths and auth (GCP credentials, express API keys, or self-authenticating gateways). Raw blocks replay across gemini and vertex without loss.
 
-Construction is two-layered: `New(...)` in each provider package builds a provider holding credentials, endpoint, and one SDK client, and models derive from it by name — `openai.New().LanguageModel("gpt-4.1-mini")`, or `p, err := vertex.New(ctx, vertex.WithProject("my-project"), vertex.WithLocation("global"))` then `p.EmbeddingModel("gemini-embedding-001")`. gemini and vertex take a `ctx` and return an error because their SDK builds the client eagerly; deriving a model never fails. Without options, credentials come from the environment exactly as the official SDK defines (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, Application Default Credentials).
+Construction is two-layered. `New(...)` in each provider package builds a provider holding credentials, endpoint, and one SDK client, and models derive from it by name: `openai.New().LanguageModel("gpt-4.1-mini")`, or `p, err := vertex.New(ctx, vertex.WithProject("my-project"), vertex.WithLocation("global"))` then `p.EmbeddingModel("gemini-embedding-001")`.
+
+gemini and vertex take a `ctx` and return an error because their SDK builds the client eagerly. Deriving a model never fails.
+
+Without options, credentials come from the environment exactly as the official SDK defines (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, Application Default Credentials).
 
 The `openai` provider derives language models over two protocols: `p.LanguageModel(model)` speaks the Responses API, and `p.ChatCompletionsModel(model)` speaks Chat Completions for endpoints that do not serve Responses. `LanguageModel` rejects `StopSequences`, which the Responses API lacks.
 
@@ -101,7 +105,13 @@ if err := stream.Err(); err != nil {
 final := stream.Response() // accumulated message, usage, stop reason
 ```
 
-`Events()` is a standard Go iterator; the scanner form (`for stream.Next() { ev := stream.Event() }`) remains for callers that need it. One event set across all providers: `text_delta`, `thinking_delta`, `tool_call_start`, `tool_call_delta`, `tool_call_end`, `usage`, `stop`. Events carry the content-block ordinal in `Index`; a change of index is a block boundary. Errors surface through `stream.Err()`, Go-style, never as in-band events. `stream.Collect()` drains the remainder and returns the final response in one call — `Complete` is exactly `Stream` + `Collect`.
+`Events()` is a standard Go iterator. The scanner form (`for stream.Next() { ev := stream.Event() }`) remains for callers that need it.
+
+One event set across all providers: `text_delta`, `thinking_delta`, `tool_call_start`, `tool_call_delta`, `tool_call_end`, `usage`, `stop`. Events carry the content-block ordinal in `Index`. A change of index is a block boundary.
+
+Errors surface through `stream.Err()`, Go-style, never as in-band events.
+
+`stream.Collect()` drains the remainder and returns the final response in one call. `Complete` is exactly `Stream` + `Collect`.
 
 ### The agent loop
 
@@ -166,7 +176,19 @@ The whole model marshals to JSON with type discriminators, so a `[]koine.Message
 req.Thinking = &koine.Thinking{Effort: koine.ThinkingHigh}
 ```
 
-One normalized effort scale (`none` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max`) plus a token budget. Each provider sends its native dial and converts the other: `reasoning.effort` on OpenAI (`reasoning_effort` on Chat Completions), adaptive thinking with `output_config.effort` or a token budget on Anthropic, `thinkingLevel` or `thinkingBudget` on Gemini. On Anthropic, `Effort` maps to adaptive thinking, which needs Claude Opus 4.6 or Sonnet 4.6; on Gemini, it maps to `thinkingLevel`, which needs Gemini 3. Pass `BudgetTokens` for earlier models, which reject the effort; newer Claude models reject `BudgetTokens` instead. koine keeps no per-model table, so the caller picks the field that fits the model. Requested thinking also comes back as readable text: summaries on OpenAI and Anthropic, thoughts on Gemini. `ThinkingNone` disables reasoning; models that cannot switch it off reject the request. For full control of Gemini's native knobs, pass `gemini.LanguageOptions{ThinkingConfig: ...}` (or `vertex.LanguageOptions`, the same type), which replaces the normalized mapping. `anthropic.LanguageOptions{Thinking: ...}` does the same on Anthropic, with `Effort` for `output_config.effort`.
+One normalized effort scale (`none` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max`) plus a token budget. Each provider sends its native dial and converts the other:
+
+- OpenAI: `reasoning.effort` (`reasoning_effort` on Chat Completions).
+- Anthropic: adaptive thinking with `output_config.effort` or a token budget. `Effort` maps to adaptive thinking, which needs Claude Opus 4.6 or Sonnet 4.6.
+- Gemini: `thinkingLevel` or `thinkingBudget`. `Effort` maps to `thinkingLevel`, which needs Gemini 3.
+
+Pass `BudgetTokens` for earlier models, which reject the effort. Newer Claude models reject `BudgetTokens` instead. koine keeps no per-model table, so the caller picks the field that fits the model.
+
+Requested thinking also comes back as readable text: summaries on OpenAI and Anthropic, thoughts on Gemini.
+
+`ThinkingNone` disables reasoning. Models that cannot switch it off reject the request.
+
+For full control of Gemini's native knobs, pass `gemini.LanguageOptions{ThinkingConfig: ...}` (or `vertex.LanguageOptions`, the same type), which replaces the normalized mapping. `anthropic.LanguageOptions{Thinking: ...}` does the same on Anthropic, with `Effort` for `output_config.effort`. Its `PrefixMismatchBehavior` set to `drop_block` has the API drop a thinking block whose earlier content changed instead of refusing the request.
 
 ### Structured output
 
@@ -180,7 +202,17 @@ req.ResponseFormat = &koine.ResponseFormat{
 }
 ```
 
-Maps to each provider's native mechanism: OpenAI `text.format: json_schema` (`response_format` on Chat Completions; set `Strict: true` for enforced adherence — schema subset rules apply), Anthropic `output_config`, Gemini `responseJsonSchema`. An empty `Schema` requests schemaless JSON mode where the provider has one. Providers that cannot express the constraint return an error instead of silently dropping it; check `Capabilities().StructuredOutput` to fall back to a forced tool call (`ToolChoice` + a tool whose `InputSchema` is your output schema). One protocol constraint to know: Gemini rejects `ResponseFormat` combined with `Tools`.
+Maps to each provider's native mechanism:
+
+- OpenAI: `text.format: json_schema` (`response_format` on Chat Completions). Set `Strict: true` for enforced adherence (schema subset rules apply).
+- Anthropic: `output_config`.
+- Gemini: `responseJsonSchema`.
+
+An empty `Schema` requests schemaless JSON mode where the provider has one.
+
+Providers that cannot express the constraint return an error instead of silently dropping it. Check `Capabilities().StructuredOutput` to fall back to a forced tool call (`ToolChoice` + a tool whose `InputSchema` is your output schema).
+
+One protocol constraint to know: Gemini rejects `ResponseFormat` combined with `Tools`.
 
 ### Prompt caching
 
@@ -188,7 +220,11 @@ Maps to each provider's native mechanism: OpenAI `text.format: json_schema` (`re
 req.CacheRetention = koine.CacheShort // Anthropic: 5m TTL; koine.CacheLong: 1h
 ```
 
-On Anthropic this places `cache_control` breakpoints on the last tool, `LanguageRequest.System`, the last message and the message before the last assistant message. A new conversation with the same tools and system prompt reads them from the cache. Within a conversation, each request reads the cache entry the previous request wrote. On OpenAI `LanguageModel` it places one breakpoint, on `LanguageRequest.System`. Models before GPT-5.6 reject it, so leave the knob unset for them; both retentions give the default lifetime. `ChatCompletionsModel` and Gemini cache automatically and ignore the knob. Cache accounting is always visible: `Usage.CacheReadTokens` and `Usage.CacheWriteTokens`, and `Usage.InputTokens` excludes cache hits on every provider.
+- On Anthropic, `CacheRetention` places `cache_control` breakpoints on the last tool, `LanguageRequest.System`, the last message and the message before the last assistant message. A new conversation with the same tools and system prompt reads them from the cache. Within a conversation, each request reads the cache entry the previous request wrote.
+- On OpenAI `LanguageModel`, it places one breakpoint, on `LanguageRequest.System`. Models before GPT-5.6 reject it, so leave the knob unset for them. Both retentions give the default lifetime.
+- `ChatCompletionsModel` and Gemini cache automatically and ignore the knob.
+
+Cache accounting is always visible: `Usage.CacheReadTokens` and `Usage.CacheWriteTokens`, and `Usage.InputTokens` excludes cache hits on every provider.
 
 ### Capabilities
 
@@ -296,6 +332,8 @@ req.ProviderOptions = map[string]any{
 	},
 }
 ```
+
+Every provider's `LanguageOptions` also has `ExtraBody` and `ExtraHeaders`, for request fields and headers koine does not model.
 
 ## Errors
 

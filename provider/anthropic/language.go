@@ -18,6 +18,22 @@ type LanguageOptions struct {
 	Thinking *anthropic.ThinkingConfigParamUnion
 	// Effort sets output_config.effort over the normalized one.
 	Effort anthropic.OutputConfigEffort
+	// PrefixMismatchBehavior is what the API does with a thinking block the
+	// request sends back after the content before it changed:
+	// BetaThinkingPrefixMismatchBehaviorDropBlock removes the block and the
+	// request proceeds. It is sent, with its beta header, only when the
+	// request's Thinking or Thinking here gives an adaptive or enabled
+	// configuration; thinking set through ExtraBody does not count. It applies
+	// after ExtraBody and ExtraHeaders: it wins at thinking.block_binding and
+	// adds its beta to an anthropic-beta header they set.
+	PrefixMismatchBehavior anthropic.BetaThinkingPrefixMismatchBehavior
+	// ExtraBody sets request body fields koine does not model. A key is a
+	// path, with dots between nested object keys or array indices; the value
+	// replaces whatever is at that path, a field koine sets included.
+	ExtraBody map[string]any
+	// ExtraHeaders sets headers on this request, replacing any of the same
+	// name the client sends.
+	ExtraHeaders map[string]string
 }
 
 // LanguageModel speaks the Anthropic Messages protocol for one model.
@@ -52,11 +68,11 @@ func (m *LanguageModel) Complete(ctx context.Context, req *koine.LanguageRequest
 
 // Stream performs one streaming Messages call.
 func (m *LanguageModel) Stream(ctx context.Context, req *koine.LanguageRequest) (*koine.LanguageStream, error) {
-	params, err := encodeRequest(m.model, req)
+	params, reqOpts, err := encodeRequest(m.model, req)
 	if err != nil {
 		return nil, wrapErr(err)
 	}
-	sse := m.client.Messages.NewStreaming(ctx, params)
+	sse := m.client.Messages.NewStreaming(ctx, params, reqOpts...)
 
 	var acc anthropic.Message
 	// Some SDK events expand to two koine events (message_delta carries both

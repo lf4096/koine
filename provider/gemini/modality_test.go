@@ -176,9 +176,9 @@ func TestToolResultJSONNative(t *testing.T) {
 		Messages: []koine.Message{
 			koine.UserText("hi"),
 			{Role: koine.RoleAssistant, Blocks: koine.Blocks{
-				&koine.ToolUseBlock{ID: "koine:0", Name: "get_weather", Input: json.RawMessage(`{}`)},
+				&koine.ToolUseBlock{ID: "koine_A1", Name: "get_weather", Input: json.RawMessage(`{}`)},
 			}},
-			koine.ToolResultJSON("koine:0", json.RawMessage(`{"temp":22,"unit":"C"}`), false),
+			koine.ToolResultJSON("koine_A1", json.RawMessage(`{"temp":22,"unit":"C"}`), false),
 		},
 	})
 	if err != nil {

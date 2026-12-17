@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/anthropics/anthropic-sdk-go"
+	"github.com/anthropics/anthropic-sdk-go/option"
 
 	"github.com/lf4096/koine"
 )
@@ -34,7 +35,7 @@ var effortReserves = map[koine.ThinkingEffort]int64{
 	koine.ThinkingMax:     32768,
 }
 
-func encodeRequest(model string, req *koine.LanguageRequest) (anthropic.MessageNewParams, error) {
+func encodeRequest(model string, req *koine.LanguageRequest) (anthropic.MessageNewParams, []option.RequestOption, error) {
 	params := anthropic.MessageNewParams{
 		Model:         anthropic.Model(model),
 		MaxTokens:     int64(req.MaxTokens),
@@ -51,7 +52,7 @@ func encodeRequest(model string, req *koine.LanguageRequest) (anthropic.MessageN
 		for _, b := range messages[0].Blocks {
 			text, ok := b.(*koine.TextBlock)
 			if !ok {
-				return anthropic.MessageNewParams{}, fmt.Errorf("system message supports text only, got %q", b.BlockType())
+				return anthropic.MessageNewParams{}, nil, fmt.Errorf("system message supports text only, got %q", b.BlockType())
 			}
 			params.System = append(params.System, anthropic.TextBlockParam{Text: text.Text})
 		}
@@ -70,7 +71,7 @@ func encodeRequest(model string, req *koine.LanguageRequest) (anthropic.MessageN
 		switch {
 		case req.Thinking.Effort == koine.ThinkingNone:
 			if req.Thinking.BudgetTokens > 0 {
-				return anthropic.MessageNewParams{}, fmt.Errorf("ThinkingNone cannot be combined with BudgetTokens")
+				return anthropic.MessageNewParams{}, nil, fmt.Errorf("ThinkingNone cannot be combined with BudgetTokens")
 			}
 			disabled := anthropic.NewThinkingConfigDisabledParam()
 			params.Thinking = anthropic.ThinkingConfigParamUnion{OfDisabled: &disabled}
@@ -106,14 +107,14 @@ func encodeRequest(model string, req *koine.LanguageRequest) (anthropic.MessageN
 	}
 	if rf := req.ResponseFormat; rf != nil {
 		if len(rf.Schema) == 0 {
-			return anthropic.MessageNewParams{}, fmt.Errorf("ResponseFormat requires a schema")
+			return anthropic.MessageNewParams{}, nil, fmt.Errorf("ResponseFormat requires a schema")
 		}
 		params.OutputConfig.Format = anthropic.JSONOutputFormatParam{Schema: rf.Schema}
 	}
 	for _, t := range req.Tools {
 		tool, err := encodeTool(t)
 		if err != nil {
-			return anthropic.MessageNewParams{}, err
+			return anthropic.MessageNewParams{}, nil, err
 		}
 		params.Tools = append(params.Tools, tool)
 	}
@@ -123,7 +124,7 @@ func encodeRequest(model string, req *koine.LanguageRequest) (anthropic.MessageN
 	for _, m := range messages {
 		mp, ok, err := encodeMessage(m)
 		if err != nil {
-			return anthropic.MessageNewParams{}, err
+			return anthropic.MessageNewParams{}, nil, err
 		}
 		if ok {
 			params.Messages = append(params.Messages, mp)
@@ -133,7 +134,24 @@ func encodeRequest(model string, req *koine.LanguageRequest) (anthropic.MessageN
 		params.TopK = anthropic.Int(int64(*o.TopK))
 	}
 	placeCacheMarkers(&params, req.CacheRetention)
-	return params, nil
+	return params, requestOptions(params, o), nil
+}
+
+func requestOptions(params anthropic.MessageNewParams, o LanguageOptions) []option.RequestOption {
+	var reqOpts []option.RequestOption
+	for k, v := range o.ExtraBody {
+		reqOpts = append(reqOpts, option.WithJSONSet(k, v))
+	}
+	for k, v := range o.ExtraHeaders {
+		reqOpts = append(reqOpts, option.WithHeader(k, v))
+	}
+	if o.PrefixMismatchBehavior != "" && (params.Thinking.OfAdaptive != nil || params.Thinking.OfEnabled != nil) {
+		reqOpts = append(reqOpts,
+			option.WithJSONSet("thinking.block_binding", map[string]any{"prefix_mismatch_behavior": o.PrefixMismatchBehavior}),
+			option.WithHeaderAdd("anthropic-beta", string(anthropic.AnthropicBetaThinkingBindingControls2026_08_01)),
+		)
+	}
+	return reqOpts
 }
 
 func placeCacheMarkers(params *anthropic.MessageNewParams, retention koine.CacheRetention) {

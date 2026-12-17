@@ -4,9 +4,16 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- anthropic `LanguageOptions.PrefixMismatchBehavior` says what the API does with a thinking block sent back after the content before it changed; `drop_block` drops the block and the request proceeds.
+- `LanguageOptions.ExtraHeaders` on every provider, and `LanguageOptions.ExtraBody` on anthropic, gemini and vertex as on openai, for request fields and headers koine does not model.
+
 ### Fixed
 
 - openai `ChatCompletionsModel` sends a tool call's `extra_content` back with the call, so tool loops with Gemini models over Chat Completions complete.
+- gemini and vertex send a placeholder thought signature with a message's first tool call when it has none, such as a call another provider made, so a conversation can switch to a Gemini model in the middle of a tool loop.
+- gemini and vertex give each tool call the model returned without an id a unique id that every provider accepts; the ids no longer repeat across the responses of a conversation.
 
 ## [0.3.4] - 2026-11-26
 

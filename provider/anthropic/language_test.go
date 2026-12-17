@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -259,7 +260,7 @@ func TestEncodeRequestWire(t *testing.T) {
 }
 
 func TestSystemMessageTextOnly(t *testing.T) {
-	_, err := encodeRequest("claude-test", &koine.LanguageRequest{Messages: []koine.Message{
+	_, _, err := encodeRequest("claude-test", &koine.LanguageRequest{Messages: []koine.Message{
 		koine.UserText("hi"),
 		{Role: koine.RoleSystem, Blocks: koine.Blocks{&koine.ImageBlock{MIMEType: "image/png", Data: []byte{1}}}},
 	}})
@@ -269,7 +270,7 @@ func TestSystemMessageTextOnly(t *testing.T) {
 }
 
 func TestOpeningSystemMessagesJoinTheSystemPrompt(t *testing.T) {
-	params, err := encodeRequest("claude-test", &koine.LanguageRequest{
+	params, _, err := encodeRequest("claude-test", &koine.LanguageRequest{
 		System: "sys",
 		Messages: []koine.Message{
 			koine.SystemText("s1"),
@@ -292,7 +293,7 @@ func TestOpeningSystemMessagesJoinTheSystemPrompt(t *testing.T) {
 		t.Errorf("messages = %+v, want the user message, then the later system message", params.Messages)
 	}
 
-	_, err = encodeRequest("claude-test", &koine.LanguageRequest{Messages: []koine.Message{
+	_, _, err = encodeRequest("claude-test", &koine.LanguageRequest{Messages: []koine.Message{
 		{Role: koine.RoleSystem, Blocks: koine.Blocks{&koine.ImageBlock{MIMEType: "image/png", Data: []byte{1}}}},
 		koine.UserText("hi"),
 	}})
@@ -707,6 +708,139 @@ func TestThinkingMappingWire(t *testing.T) {
 		if !jsonEqual(wire.Thinking, c.wantThinking) || !jsonEqual(wire.OutputConfig, c.wantOutput) || wire.MaxTokens != c.wantMaxTokens {
 			t.Errorf("%s: thinking = %s, output_config = %s, max_tokens = %d", c.name, wire.Thinking, wire.OutputConfig, wire.MaxTokens)
 		}
+	}
+}
+
+func sseCaptureServer(t *testing.T, body *json.RawMessage, header *http.Header) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(body); err != nil {
+			t.Errorf("decode request body: %v", err)
+		}
+		*header = r.Header.Clone()
+		w.Header().Set("Content-Type", "text/event-stream")
+		for _, e := range streamFixture {
+			fmt.Fprint(w, e)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func TestPrefixMismatchBehaviorWire(t *testing.T) {
+	drop := anthropic.BetaThinkingPrefixMismatchBehaviorDropBlock
+	high := &koine.Thinking{Effort: koine.ThinkingHigh}
+	omitted := anthropic.ThinkingConfigParamUnion{OfAdaptive: &anthropic.ThinkingConfigAdaptiveParam{Display: anthropic.ThinkingConfigAdaptiveDisplayOmitted}}
+	cases := []struct {
+		name     string
+		thinking *koine.Thinking
+		opts     LanguageOptions
+		want     bool
+	}{
+		{"adaptive thinking from an effort", high, LanguageOptions{PrefixMismatchBehavior: drop}, true},
+		{"enabled thinking from a budget", &koine.Thinking{BudgetTokens: 8000}, LanguageOptions{PrefixMismatchBehavior: drop}, true},
+		{"native adaptive thinking", high, LanguageOptions{Thinking: &omitted, PrefixMismatchBehavior: drop}, true},
+		{"disabled thinking", &koine.Thinking{Effort: koine.ThinkingNone}, LanguageOptions{PrefixMismatchBehavior: drop}, false},
+		{"no thinking configuration", nil, LanguageOptions{PrefixMismatchBehavior: drop}, false},
+		{"unset", high, LanguageOptions{}, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var body json.RawMessage
+			var header http.Header
+			server := sseCaptureServer(t, &body, &header)
+			d := New(WithAPIKey("test"), WithBaseURL(server.URL)).LanguageModel("claude-test")
+			stream, err := d.Stream(context.Background(), &koine.LanguageRequest{
+				Thinking:        c.thinking,
+				Messages:        []koine.Message{koine.UserText("hi")},
+				ProviderOptions: map[string]any{Name: c.opts},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for stream.Next() {
+			}
+			if err := stream.Err(); err != nil {
+				t.Fatalf("stream: %v", err)
+			}
+			stream.Close()
+
+			var wire struct {
+				Thinking struct {
+					BlockBinding json.RawMessage `json:"block_binding"`
+				} `json:"thinking"`
+			}
+			if err := json.Unmarshal(body, &wire); err != nil {
+				t.Fatalf("decode wire: %v", err)
+			}
+			beta := slices.Contains(header.Values("Anthropic-Beta"), string(anthropic.AnthropicBetaThinkingBindingControls2026_08_01))
+			if c.want {
+				if !jsonEqual(wire.Thinking.BlockBinding, `{"prefix_mismatch_behavior":"drop_block"}`) || !beta {
+					t.Errorf("block_binding = %s, beta header = %v; want drop_block with the beta header", wire.Thinking.BlockBinding, header.Values("Anthropic-Beta"))
+				}
+			} else if len(wire.Thinking.BlockBinding) > 0 || beta {
+				t.Errorf("block_binding = %s, beta header = %v; want neither", wire.Thinking.BlockBinding, header.Values("Anthropic-Beta"))
+			}
+		})
+	}
+}
+
+func TestExtraBodyAndHeadersWire(t *testing.T) {
+	var body json.RawMessage
+	var header http.Header
+	server := sseCaptureServer(t, &body, &header)
+	d := New(WithAPIKey("test"), WithBaseURL(server.URL)).LanguageModel("claude-test")
+	stream, err := d.Stream(context.Background(), &koine.LanguageRequest{
+		MaxTokens: 100,
+		Thinking:  &koine.Thinking{BudgetTokens: 2000},
+		Messages:  []koine.Message{koine.UserText("hi")},
+		ProviderOptions: map[string]any{Name: LanguageOptions{
+			PrefixMismatchBehavior: anthropic.BetaThinkingPrefixMismatchBehaviorDropBlock,
+			ExtraBody: map[string]any{
+				"max_tokens":       7,
+				"metadata.user_id": "u1",
+				"thinking.block_binding.prefix_mismatch_behavior": "error",
+			},
+			ExtraHeaders: map[string]string{"X-Extra": "1", "anthropic-beta": "other-2026-01-01"},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for stream.Next() {
+	}
+	if err := stream.Err(); err != nil {
+		t.Fatalf("stream: %v", err)
+	}
+	stream.Close()
+
+	var wire struct {
+		MaxTokens int `json:"max_tokens"`
+		Metadata  struct {
+			UserID string `json:"user_id"`
+		} `json:"metadata"`
+		Thinking struct {
+			BudgetTokens int             `json:"budget_tokens"`
+			BlockBinding json.RawMessage `json:"block_binding"`
+		} `json:"thinking"`
+	}
+	if err := json.Unmarshal(body, &wire); err != nil {
+		t.Fatalf("decode wire: %v", err)
+	}
+	if wire.MaxTokens != 7 {
+		t.Errorf("max_tokens = %d, want the ExtraBody value over koine's", wire.MaxTokens)
+	}
+	if wire.Metadata.UserID != "u1" {
+		t.Errorf("metadata = %+v, want the dotted key nested", wire.Metadata)
+	}
+	if wire.Thinking.BudgetTokens != 2000 || !jsonEqual(wire.Thinking.BlockBinding, `{"prefix_mismatch_behavior":"drop_block"}`) {
+		t.Errorf("thinking = %+v, want PrefixMismatchBehavior over the ExtraBody entry", wire.Thinking)
+	}
+	if header.Get("X-Extra") != "1" {
+		t.Errorf("X-Extra = %q", header.Get("X-Extra"))
+	}
+	if betas := header.Values("Anthropic-Beta"); !slices.Contains(betas, "other-2026-01-01") || !slices.Contains(betas, string(anthropic.AnthropicBetaThinkingBindingControls2026_08_01)) {
+		t.Errorf("anthropic-beta = %v, want both betas", betas)
 	}
 }
 

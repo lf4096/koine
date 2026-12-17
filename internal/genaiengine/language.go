@@ -2,9 +2,9 @@ package genaiengine
 
 import (
 	"context"
+	"crypto/rand"
 	"io"
 	"iter"
-	"strconv"
 
 	"google.golang.org/genai"
 
@@ -12,8 +12,10 @@ import (
 )
 
 // syntheticIDPrefix marks tool-call ids the engine minted because the model
-// returned a FunctionCall without one; they are stripped on resend.
-const syntheticIDPrefix = "koine:"
+// returned a FunctionCall without one; they are stripped on resend. The random
+// rest keeps them unique across responses and within the characters every
+// provider takes in an id.
+const syntheticIDPrefix = "koine_"
 
 // LanguageOptions carries request parameters specific to genai-based providers. Pass
 // it via LanguageRequest.ProviderOptions keyed by the provider name.
@@ -21,6 +23,19 @@ type LanguageOptions struct {
 	SafetySettings []*genai.SafetySetting
 	// ThinkingConfig replaces the mapping from the normalized Thinking.
 	ThinkingConfig *genai.ThinkingConfig
+	// ExtraBody sets request body fields koine does not model, merged by the
+	// SDK. A key names a field of the wire body by itself, not a path; a
+	// map[string]any value merges into the map at that key, key by key at
+	// every depth, and any other value, a map of another type included,
+	// replaces what is there, a field koine sets included.
+	ExtraBody map[string]any
+	// ExtraHeaders sets headers on this request, replacing any of the same
+	// name the client sends, except the headers the SDK sets itself after
+	// them: Content-Type, x-server-timeout and the client's credentials (the
+	// API key header, or Authorization and X-Goog-User-Project under Google
+	// credentials). User-Agent and X-Goog-Api-Client keep the SDK's value next
+	// to the caller's.
+	ExtraHeaders map[string]string
 }
 
 // Stream performs one streaming generateContent call.
@@ -71,7 +86,7 @@ func (e *Engine) Stream(ctx context.Context, req *koine.LanguageRequest) (*koine
 					blockIndex++
 					id := part.FunctionCall.ID
 					if id == "" {
-						id = syntheticIDPrefix + strconv.Itoa(blockIndex)
+						id = syntheticIDPrefix + rand.Text()
 					}
 					input := acc.addFunctionCall(part, id)
 					name := part.FunctionCall.Name

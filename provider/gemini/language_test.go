@@ -2,12 +2,14 @@ package gemini
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -85,7 +87,7 @@ func TestStreamEventsAndResponse(t *testing.T) {
 		t.Fatalf("event types = %v, want %v", gotTypes, wantTypes)
 	}
 	end := events[4]
-	if end.ToolCall.ID != "koine:2" || end.ToolCall.Name != "get_weather" || string(end.ToolCall.Input) != `{"city":"SF"}` {
+	if !strings.HasPrefix(end.ToolCall.ID, "koine_") || end.ToolCall.Name != "get_weather" || string(end.ToolCall.Input) != `{"city":"SF"}` {
 		t.Errorf("tool_call_end = %#v", end.ToolCall)
 	}
 	if events[6].StopReason != koine.StopToolUse {
@@ -118,8 +120,24 @@ func TestStreamEventsAndResponse(t *testing.T) {
 		t.Errorf("text = %#v", tx)
 	}
 	tool := blocks[2].(*koine.ToolUseBlock)
-	if tool.ID != "koine:2" || tool.Raw == nil {
+	if tool.ID != end.ToolCall.ID || tool.Raw == nil {
 		t.Errorf("tool = %#v", tool)
+	}
+}
+
+func TestSyntheticToolCallIDsAreUniqueAcrossResponses(t *testing.T) {
+	var ids []string
+	for range 2 {
+		server := sseServer(t, new(json.RawMessage), streamFixture...)
+		resp, err := newTestModel(t, server.URL).Complete(context.Background(), &koine.LanguageRequest{Messages: []koine.Message{koine.UserText("hi")}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, resp.Message.ToolUses()[0].ID)
+	}
+	valid := regexp.MustCompile(`^koine_[A-Za-z0-9_-]+$`)
+	if ids[0] == ids[1] || !valid.MatchString(ids[0]) || !valid.MatchString(ids[1]) {
+		t.Errorf("synthetic ids = %q, want two different ids of letters, digits, _ and -", ids)
 	}
 }
 
@@ -144,9 +162,9 @@ func TestEncodeRequestWire(t *testing.T) {
 		Messages: []koine.Message{
 			koine.UserText("hi"),
 			{Role: koine.RoleAssistant, Blocks: koine.Blocks{
-				&koine.ToolUseBlock{ID: "koine:0", Name: "get_weather", Input: json.RawMessage(`{"city":"SF"}`)},
+				&koine.ToolUseBlock{ID: "koine_A1", Name: "get_weather", Input: json.RawMessage(`{"city":"SF"}`)},
 			}},
-			koine.ToolResultText("koine:0", "sunny", false),
+			koine.ToolResultText("koine_A1", "sunny", false),
 		},
 	}
 	stream, err := d.Stream(context.Background(), req)
@@ -346,6 +364,74 @@ func TestThinkingRawRoundTrip(t *testing.T) {
 	}
 }
 
+func TestFirstToolCallCarriesSignature(t *testing.T) {
+	skip := base64.StdEncoding.EncodeToString([]byte("skip_thought_signature_validator"))
+	native := func(id, rawJSON string) *koine.ToolUseBlock {
+		return &koine.ToolUseBlock{ID: id, Name: "get_weather", Raw: &koine.ProviderRaw{Provider: Name, JSON: json.RawMessage(rawJSON)}}
+	}
+	foreign := func(id string) *koine.ToolUseBlock {
+		return &koine.ToolUseBlock{ID: id, Name: "get_weather", Input: json.RawMessage(`{"city":"SF"}`), Raw: &koine.ProviderRaw{Provider: "openai", JSON: json.RawMessage(`{}`)}}
+	}
+	cases := []struct {
+		name   string
+		blocks koine.Blocks
+		want   []any
+	}{
+		{"foreign call", koine.Blocks{foreign("a")}, []any{skip}},
+		{"foreign call after text", koine.Blocks{&koine.TextBlock{Text: "Checking."}, foreign("a")}, []any{nil, skip}},
+		{"foreign parallel calls", koine.Blocks{foreign("a"), foreign("b")}, []any{skip, nil}},
+		{"native call", koine.Blocks{
+			native("a", `{"functionCall":{"name":"get_weather"},"thoughtSignature":"c2ln"}`),
+		}, []any{"c2ln"}},
+		{"native parallel calls", koine.Blocks{
+			native("a", `{"functionCall":{"name":"get_weather"},"thoughtSignature":"c2ln"}`),
+			native("b", `{"functionCall":{"name":"get_weather"}}`),
+		}, []any{"c2ln", nil}},
+		{"native call without a signature", koine.Blocks{
+			native("a", `{"functionCall":{"name":"get_weather"}}`),
+		}, []any{skip}},
+		{"foreign call after a native one", koine.Blocks{
+			native("a", `{"functionCall":{"name":"get_weather"}}`), foreign("b"),
+		}, []any{skip, nil}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var body json.RawMessage
+			server := sseServer(t, &body, streamFixture...)
+			results := koine.Message{Role: koine.RoleTool}
+			for _, b := range tc.blocks {
+				if call, ok := b.(*koine.ToolUseBlock); ok {
+					results.Blocks = append(results.Blocks, koine.ToolResultText(call.ID, "sunny", false).Blocks...)
+				}
+			}
+			req := &koine.LanguageRequest{Messages: []koine.Message{koine.UserText("weather?"), {Role: koine.RoleAssistant, Blocks: tc.blocks}, results}}
+			if _, err := newTestModel(t, server.URL).Complete(context.Background(), req); err != nil {
+				t.Fatal(err)
+			}
+			var wire struct {
+				Contents []struct {
+					Parts []map[string]any `json:"parts"`
+				} `json:"contents"`
+			}
+			if err := json.Unmarshal(body, &wire); err != nil {
+				t.Fatal(err)
+			}
+			var got []any
+			for _, part := range wire.Contents[1].Parts {
+				got = append(got, part["thoughtSignature"])
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("model part signatures = %v, want %v", got, tc.want)
+			}
+			for _, part := range wire.Contents[2].Parts {
+				if part["thoughtSignature"] != nil {
+					t.Errorf("tool result part = %+v, want no signature", part)
+				}
+			}
+		})
+	}
+}
+
 func TestImageSignatureRoundTrip(t *testing.T) {
 	var body json.RawMessage
 	server := sseServer(t, &body, `{"candidates":[{"content":{"role":"model","parts":[{"inlineData":{"mimeType":"image/png","data":"iVBO"},"thoughtSignature":"c2ln"}]},"finishReason":"STOP","index":0}]}`)
@@ -479,6 +565,67 @@ func TestThinkingWire(t *testing.T) {
 		Messages: []koine.Message{koine.UserText("hi")},
 	}); err == nil {
 		t.Fatal("ThinkingNone with BudgetTokens: want error")
+	}
+}
+
+func TestExtraBodyAndHeadersWire(t *testing.T) {
+	var body json.RawMessage
+	var header http.Header
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode request body: %v", err)
+		}
+		header = r.Header.Clone()
+		w.Header().Set("Content-Type", "text/event-stream")
+		for _, c := range streamFixture {
+			fmt.Fprintf(w, "data: %s\r\n\r\n", c)
+		}
+	}))
+	t.Cleanup(server.Close)
+	d := newTestModel(t, server.URL)
+	stream, err := d.Stream(context.Background(), &koine.LanguageRequest{
+		MaxTokens: 100,
+		Thinking:  &koine.Thinking{Effort: koine.ThinkingHigh},
+		Messages:  []koine.Message{koine.UserText("hi")},
+		ProviderOptions: map[string]any{Name: LanguageOptions{
+			ExtraBody: map[string]any{
+				"generationConfig":      map[string]any{"maxOutputTokens": 7, "temperature": 0.5},
+				"generationConfig.topK": 3,
+			},
+			ExtraHeaders: map[string]string{"X-Extra": "1", "X-Goog-Api-Key": "other"},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for stream.Next() {
+	}
+	if err := stream.Err(); err != nil {
+		t.Fatalf("stream: %v", err)
+	}
+	stream.Close()
+
+	var wire struct {
+		GenerationConfig struct {
+			MaxOutputTokens int             `json:"maxOutputTokens"`
+			Temperature     float64         `json:"temperature"`
+			TopK            *int            `json:"topK"`
+			ThinkingConfig  json.RawMessage `json:"thinkingConfig"`
+		} `json:"generationConfig"`
+		DottedTopK int `json:"generationConfig.topK"`
+	}
+	if err := json.Unmarshal(body, &wire); err != nil {
+		t.Fatalf("decode wire: %v\n%s", err, body)
+	}
+	g := wire.GenerationConfig
+	if g.MaxOutputTokens != 7 || g.Temperature != 0.5 || len(g.ThinkingConfig) == 0 {
+		t.Errorf("generationConfig = %s; want the ExtraBody map merged into koine's, its values winning", body)
+	}
+	if g.TopK != nil || wire.DottedTopK != 3 {
+		t.Errorf("body = %s; want the dotted key as a top-level field of its own", body)
+	}
+	if header.Get("X-Extra") != "1" || header.Get("X-Goog-Api-Key") != "test" {
+		t.Errorf("X-Extra = %q, x-goog-api-key = %q; want the extra header and the client's API key", header.Get("X-Extra"), header.Get("X-Goog-Api-Key"))
 	}
 }
 

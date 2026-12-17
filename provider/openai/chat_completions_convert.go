@@ -61,7 +61,7 @@ func encodeChatRequest(model string, req *koine.LanguageRequest) (openai.ChatCom
 	if req.ToolChoice != nil {
 		params.ToolChoice = encodeChatToolChoice(req.ToolChoice)
 	}
-	return params, extraBody(o), nil
+	return params, extras(o), nil
 }
 
 func encodeChatResponseFormat(rf *koine.ResponseFormat) openai.ChatCompletionNewParamsResponseFormatUnion {

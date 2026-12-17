@@ -507,6 +507,56 @@ func TestChatLegacyMaxTokens(t *testing.T) {
 	}
 }
 
+func TestChatExtraBodyAndHeadersWire(t *testing.T) {
+	var body json.RawMessage
+	var header http.Header
+	var events []string
+	for _, c := range chatFixture {
+		events = append(events, "data: "+c+"\n\n")
+	}
+	server := captureServer(t, "/chat/completions", &body, &header, append(events, "data: [DONE]\n\n")...)
+	d := New(WithAPIKey("test"), WithBaseURL(server.URL)).ChatCompletionsModel("compat")
+	stream, err := d.Stream(context.Background(), &koine.LanguageRequest{
+		MaxTokens: 300,
+		Messages:  []koine.Message{koine.UserText("hi")},
+		ProviderOptions: map[string]any{Name: LanguageOptions{
+			ExtraBody:    map[string]any{"max_completion_tokens": 7, "chat_template_kwargs.enable_thinking": false},
+			ExtraHeaders: map[string]string{"X-Extra": "1"},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for stream.Next() {
+	}
+	if err := stream.Err(); err != nil {
+		t.Fatalf("stream: %v", err)
+	}
+	if text := stream.Response().Message.Text(); text != "Hi there" {
+		t.Errorf("text = %q, want the streamed answer", text)
+	}
+	stream.Close()
+
+	var wire struct {
+		MaxCompletionTokens int `json:"max_completion_tokens"`
+		ChatTemplateKwargs  struct {
+			EnableThinking *bool `json:"enable_thinking"`
+		} `json:"chat_template_kwargs"`
+	}
+	if err := json.Unmarshal(body, &wire); err != nil {
+		t.Fatal(err)
+	}
+	if wire.MaxCompletionTokens != 7 {
+		t.Errorf("max_completion_tokens = %d, want the ExtraBody value over koine's", wire.MaxCompletionTokens)
+	}
+	if e := wire.ChatTemplateKwargs.EnableThinking; e == nil || *e {
+		t.Errorf("chat_template_kwargs = %+v, want the dotted key nested", wire.ChatTemplateKwargs)
+	}
+	if header.Get("X-Extra") != "1" {
+		t.Errorf("X-Extra = %q", header.Get("X-Extra"))
+	}
+}
+
 func TestChatDecodeUsageCacheExceedsPrompt(t *testing.T) {
 	usage, ok := decodeChatUsage(openai.CompletionUsage{
 		PromptTokens:        50,

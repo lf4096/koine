@@ -4,12 +4,19 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"slices"
 	"strings"
 
 	"google.golang.org/genai"
 
 	"github.com/lf4096/koine"
 )
+
+// skipThoughtSignature stands in for the thought signature of a message's first
+// tool call when it has none, whoever made the call. Gemini signs only the first
+// call of a message, and rejects the request when that one has none.
+const skipThoughtSignature = "skip_thought_signature_validator"
 
 var effortLevels = map[koine.ThinkingEffort]genai.ThinkingLevel{
 	koine.ThinkingMinimal: genai.ThinkingLevelMinimal,
@@ -89,6 +96,12 @@ func (e *Engine) encodeRequest(req *koine.LanguageRequest) ([]*genai.Content, *g
 		config.SafetySettings = o.SafetySettings
 		if o.ThinkingConfig != nil {
 			config.ThinkingConfig = o.ThinkingConfig
+		}
+		if len(o.ExtraBody) > 0 || len(o.ExtraHeaders) > 0 {
+			config.HTTPOptions = &genai.HTTPOptions{ExtraBody: o.ExtraBody, Headers: http.Header{}}
+			for k, v := range o.ExtraHeaders {
+				config.HTTPOptions.Headers.Set(k, v)
+			}
 		}
 	}
 	contents, err := e.encodeMessages(messages)
@@ -174,21 +187,24 @@ func (e *Engine) encodeAssistantParts(blocks koine.Blocks, toolNames map[string]
 			// Foreign thinking cannot be replayed; drop it.
 		case *koine.ToolUseBlock:
 			toolNames[blk.ID] = blk.Name
-			if p, ok := e.partFromRaw(blk.Raw); ok {
-				parts = append(parts, p)
-				continue
-			}
-			var args map[string]any
-			if len(blk.Input) > 0 {
-				if err := json.Unmarshal(blk.Input, &args); err != nil {
-					return nil, fmt.Errorf("tool call %q input: %w", blk.Name, err)
+			p, ok := e.partFromRaw(blk.Raw)
+			if !ok {
+				var args map[string]any
+				if len(blk.Input) > 0 {
+					if err := json.Unmarshal(blk.Input, &args); err != nil {
+						return nil, fmt.Errorf("tool call %q input: %w", blk.Name, err)
+					}
 				}
+				p = &genai.Part{FunctionCall: &genai.FunctionCall{
+					ID:   wireID(blk.ID),
+					Name: blk.Name,
+					Args: args,
+				}}
 			}
-			parts = append(parts, &genai.Part{FunctionCall: &genai.FunctionCall{
-				ID:   wireID(blk.ID),
-				Name: blk.Name,
-				Args: args,
-			}})
+			if len(p.ThoughtSignature) == 0 && !slices.ContainsFunc(parts, func(p *genai.Part) bool { return p.FunctionCall != nil }) {
+				p.ThoughtSignature = []byte(skipThoughtSignature)
+			}
+			parts = append(parts, p)
 		case *koine.ImageBlock:
 			p := imagePart(blk)
 			if raw, ok := e.partFromRaw(blk.Raw); ok && raw.InlineData != nil && p.InlineData != nil {
