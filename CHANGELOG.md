@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.3.6] - 2026-12-17
 
 ### Fixed
 
@@ -116,7 +116,8 @@ Initial release.
 - Four protocol providers: `anthropic`, `openai`, `gemini`, and `vertex`.
 - Language surface: streaming and non-streaming calls, tool use, thinking/reasoning, prompt caching, structured output, and usage accounting.
 
-[Unreleased]: https://github.com/lf4096/koine/compare/v0.3.5...HEAD
+[Unreleased]: https://github.com/lf4096/koine/compare/v0.3.6...HEAD
+[0.3.6]: https://github.com/lf4096/koine/releases/tag/v0.3.6
 [0.3.5]: https://github.com/lf4096/koine/releases/tag/v0.3.5
 [0.3.4]: https://github.com/lf4096/koine/releases/tag/v0.3.4
 [0.3.3]: https://github.com/lf4096/koine/releases/tag/v0.3.3
