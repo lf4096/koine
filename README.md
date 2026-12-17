@@ -25,7 +25,7 @@ The four providers are protocol adapters, not per-vendor bindings, so they cover
 - **`anthropic`** — the Anthropic Messages protocol (Claude).
 - **`openai`** — the OpenAI protocol: OpenAI itself plus every OpenAI-compatible endpoint (DeepSeek, Kimi, Qwen, GLM, ...).
 - **`gemini`** — the Gemini API.
-- **`vertex`** — the same wire format as gemini, spoken through Vertex AI paths and auth (GCP credentials, express API keys, or self-authenticating gateways). Raw blocks replay across gemini and vertex without loss.
+- **`vertex`** — the same wire format as gemini, spoken through Vertex AI paths and auth (GCP credentials, express API keys, or self-authenticating gateways).
 
 Construction is two-layered. `New(...)` in each provider package builds a provider holding credentials, endpoint, and one SDK client, and models derive from it by name: `openai.New().LanguageModel("gpt-4.1-mini")`, or `p, err := vertex.New(ctx, vertex.WithProject("my-project"), vertex.WithLocation("global"))` then `p.EmbeddingModel("gemini-embedding-001")`.
 
@@ -39,7 +39,7 @@ The `openai` provider derives language models over two protocols: `p.LanguageMod
 
 Most unified LLM libraries normalize providers down to a common denominator, and the first things lost are exactly what agent runtimes need most:
 
-- **Thinking fidelity.** Anthropic thinking blocks must round-trip with their signatures byte-for-byte or the API rejects the request. Gemini attaches opaque thought signatures to parts. koine stores each block's provider-native JSON (`ProviderRaw`) and resends it verbatim when the conversation continues on the same provider.
+- **Thinking fidelity.** Anthropic thinking blocks must round-trip with their signatures byte-for-byte or the API rejects the request. Gemini attaches opaque thought signatures to parts. koine stores each block's provider-native JSON (`ProviderRaw`) and resends it verbatim when the conversation continues on the same provider and, on gemini and vertex, which share one format, the same model.
 - **Prompt caching.** Cache hits change long-conversation cost by roughly 10x. koine exposes caching as a first-class request knob (`CacheRetention`) instead of hiding it.
 - **Narrow beats broad.** Each provider only translates formats; transport, auth, and retries stay in the official provider SDK underneath.
 
@@ -159,7 +159,7 @@ Messages are block lists, Anthropic-style — the most agent-complete shape of t
 | Block | Fields | Notes |
 |---|---|---|
 | `TextBlock` | `Text`, `Raw` | `Raw` set when the provider attaches metadata to text (Gemini thought signatures) |
-| `ThinkingBlock` | `Text`, `Signature`, `Redacted`, `Raw` | replayable only via `Raw` on the same provider; dropped cross-provider |
+| `ThinkingBlock` | `Text`, `Signature`, `Redacted`, `Raw` | replayable only via `Raw`; dropped otherwise |
 | `ToolUseBlock` | `ID`, `Name`, `Input`, `Raw` | `Input` is raw JSON as the model produced it — validate before use |
 | `ToolResultBlock` | `ToolUseID`, `Content`, `Result`, `IsError` | lives in `RoleTool` messages; `Result` carries a structured JSON payload, delivered as a native object where the protocol takes one; `Content` images ride only where the protocol accepts them (Anthropic, OpenAI Responses) — others error |
 | `ImageBlock` | `MIMEType`, `Data`, `URL`, `Raw` | inline bytes or URL; `Raw` set when the provider attaches metadata to an image (Gemini thought signatures) |

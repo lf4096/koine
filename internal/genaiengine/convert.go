@@ -322,8 +322,9 @@ func imagePart(b *koine.ImageBlock) *genai.Part {
 // or text parts merge into one block; their thought signatures are preserved
 // by rebuilding the provider part as ProviderRaw at close.
 type accumulator struct {
-	name   string
-	blocks koine.Blocks
+	name         string
+	requestModel string
+	blocks       koine.Blocks
 
 	thinkingOpen bool
 	thinkingText strings.Builder
@@ -474,5 +475,5 @@ func (a *accumulator) rawPart(part *genai.Part) *koine.ProviderRaw {
 	if err != nil {
 		return nil
 	}
-	return &koine.ProviderRaw{Provider: a.name, JSON: data}
+	return &koine.ProviderRaw{Provider: a.name, Model: a.requestModel, JSON: data}
 }

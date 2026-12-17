@@ -46,7 +46,7 @@ func (e *Engine) Stream(ctx context.Context, req *koine.LanguageRequest) (*koine
 	}
 	pull, stop := iter.Pull2(e.Client.Models.GenerateContentStream(ctx, e.Model, contents, config))
 
-	acc := &accumulator{name: e.Name}
+	acc := &accumulator{name: e.Name, requestModel: e.Model}
 	var pending []koine.Event
 	blockIndex := -1
 	blockKind := ""

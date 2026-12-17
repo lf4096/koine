@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- gemini and vertex send a thought signature back only to the model that made it, so a conversation can switch between Gemini models in the middle of a tool loop.
+
 ## [0.3.5] - 2026-12-17
 
 ### Added

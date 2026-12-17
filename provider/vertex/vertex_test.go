@@ -50,6 +50,7 @@ func TestStreamThroughGateway(t *testing.T) {
 			{Role: koine.RoleAssistant, Blocks: koine.Blocks{
 				&koine.ThinkingBlock{Text: "T", Signature: "c2ln", Raw: &koine.ProviderRaw{
 					Provider: "gemini",
+					Model:    "gemini-test",
 					JSON:     json.RawMessage(`{"text":"T","thought":true,"thoughtSignature":"c2ln"}`),
 				}},
 				&koine.TextBlock{Text: "prior answer"},

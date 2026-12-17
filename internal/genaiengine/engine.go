@@ -23,8 +23,9 @@ type Engine struct {
 	// Model is the bound model, sent on every call.
 	Model string
 	// AcceptRaw lists provider names whose ProviderRaw this engine replays
-	// verbatim. gemini and vertex speak the same wire format, so each accepts
-	// the other's raw blocks; anything else converts lossily.
+	// verbatim when the same model made it, since a thought signature is valid
+	// only for that model. gemini and vertex speak the same wire format, so each
+	// accepts the other's raw blocks; anything else converts lossily.
 	AcceptRaw []string
 	// SplitEmbedBatch sends one embed call per input, for backends whose
 	// predict endpoint rejects multi-content requests (Vertex).
@@ -40,7 +41,7 @@ func ClientError(provider string, err error) *koine.Error {
 }
 
 func (e *Engine) acceptsRaw(raw *koine.ProviderRaw) bool {
-	return raw != nil && slices.Contains(e.AcceptRaw, raw.Provider)
+	return raw != nil && slices.Contains(e.AcceptRaw, raw.Provider) && raw.Model == e.Model
 }
 
 func (e *Engine) wrapErr(err error) error {

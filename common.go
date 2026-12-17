@@ -3,11 +3,13 @@ package koine
 import "encoding/json"
 
 // ProviderRaw preserves a value's provider-native JSON. When the value goes
-// back to the provider that produced it, that provider resends this verbatim
-// so opaque fields (thinking signatures, tool ids) survive untouched; other
-// providers ignore it and convert lossily from the canonical fields.
+// back to the provider that produced it and, where Model is set, to the same
+// model, that provider resends this verbatim so opaque fields (thinking
+// signatures, tool ids) survive untouched; otherwise the value is converted
+// lossily from the canonical fields.
 type ProviderRaw struct {
 	Provider string          `json:"provider"`
+	Model    string          `json:"model,omitempty"`
 	JSON     json.RawMessage `json:"json"`
 }
 

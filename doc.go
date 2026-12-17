@@ -21,6 +21,6 @@
 //
 // Fidelity beats normalization: blocks carry the provider's raw JSON
 // (ProviderRaw) so thinking signatures and tool ids round-trip untouched when
-// a conversation continues on the same provider, while cross-provider handoff
+// a conversation continues where they were produced, while any other handoff
 // converts lossily from the canonical fields.
 package koine

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -333,7 +334,7 @@ func TestThinkingRawRoundTrip(t *testing.T) {
 		Messages: []koine.Message{
 			koine.UserText("hi"),
 			{Role: koine.RoleAssistant, Blocks: koine.Blocks{
-				&koine.ThinkingBlock{Text: "pondering", Signature: "c2ln", Raw: &koine.ProviderRaw{Provider: Name, JSON: json.RawMessage(rawJSON)}},
+				&koine.ThinkingBlock{Text: "pondering", Signature: "c2ln", Raw: &koine.ProviderRaw{Provider: Name, Model: "gemini-test", JSON: json.RawMessage(rawJSON)}},
 				&koine.TextBlock{Text: "Hello"},
 			}},
 			koine.UserText("next"),
@@ -364,10 +365,90 @@ func TestThinkingRawRoundTrip(t *testing.T) {
 	}
 }
 
+func TestRawPartsReplayOnlyToTheModelThatMadeThem(t *testing.T) {
+	fixture := slices.Clone(streamFixture)
+	fixture[0] = strings.Replace(fixture[0], `"modelVersion":"gemini-test"`, `"modelVersion":"gemini-test-001"`, 1)
+	server := sseServer(t, new(json.RawMessage), fixture...)
+	resp, err := newTestModel(t, server.URL).Complete(context.Background(), &koine.LanguageRequest{Messages: []koine.Message{koine.UserText("hi")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stamped := 0
+	for _, b := range resp.Message.Blocks {
+		var raw *koine.ProviderRaw
+		switch blk := b.(type) {
+		case *koine.ThinkingBlock:
+			raw = blk.Raw
+		case *koine.ToolUseBlock:
+			raw = blk.Raw
+		default:
+			continue
+		}
+		if raw == nil || raw.Model != "gemini-test" {
+			t.Errorf("%T raw = %+v, want the model the request went to", b, raw)
+			continue
+		}
+		stamped++
+	}
+	if stamped < 2 {
+		t.Errorf("stamped raw blocks = %d, want the thinking and the tool call", stamped)
+	}
+
+	skip := base64.StdEncoding.EncodeToString([]byte("skip_thought_signature_validator"))
+	cases := []struct {
+		name  string
+		model string
+		want  []string
+	}{
+		{"same model", "gemini-test", []string{"thought c2ln", "call c2ln"}},
+		{"another model", "gemini-other", []string{"call " + skip}},
+		{"no model recorded", "", []string{"call " + skip}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var body json.RawMessage
+			server := sseServer(t, &body, streamFixture...)
+			raw := func(rawJSON string) *koine.ProviderRaw {
+				return &koine.ProviderRaw{Provider: Name, Model: tc.model, JSON: json.RawMessage(rawJSON)}
+			}
+			req := &koine.LanguageRequest{Messages: []koine.Message{
+				koine.UserText("weather?"),
+				{Role: koine.RoleAssistant, Blocks: koine.Blocks{
+					&koine.ThinkingBlock{Text: "T", Raw: raw(`{"text":"T","thought":true,"thoughtSignature":"c2ln"}`)},
+					&koine.ToolUseBlock{ID: "call_1", Name: "get_weather", Input: json.RawMessage(`{"city":"SF"}`), Raw: raw(`{"functionCall":{"id":"call_1","name":"get_weather","args":{"city":"SF"}},"thoughtSignature":"c2ln"}`)},
+				}},
+				koine.ToolResultText("call_1", "sunny", false),
+			}}
+			if _, err := newTestModel(t, server.URL).Complete(context.Background(), req); err != nil {
+				t.Fatal(err)
+			}
+			var wire struct {
+				Contents []struct {
+					Parts []map[string]any `json:"parts"`
+				} `json:"contents"`
+			}
+			if err := json.Unmarshal(body, &wire); err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, part := range wire.Contents[1].Parts {
+				kind := "call"
+				if part["thought"] == true {
+					kind = "thought"
+				}
+				got = append(got, fmt.Sprintf("%s %v", kind, part["thoughtSignature"]))
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("model parts = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestFirstToolCallCarriesSignature(t *testing.T) {
 	skip := base64.StdEncoding.EncodeToString([]byte("skip_thought_signature_validator"))
 	native := func(id, rawJSON string) *koine.ToolUseBlock {
-		return &koine.ToolUseBlock{ID: id, Name: "get_weather", Raw: &koine.ProviderRaw{Provider: Name, JSON: json.RawMessage(rawJSON)}}
+		return &koine.ToolUseBlock{ID: id, Name: "get_weather", Raw: &koine.ProviderRaw{Provider: Name, Model: "gemini-test", JSON: json.RawMessage(rawJSON)}}
 	}
 	foreign := func(id string) *koine.ToolUseBlock {
 		return &koine.ToolUseBlock{ID: id, Name: "get_weather", Input: json.RawMessage(`{"city":"SF"}`), Raw: &koine.ProviderRaw{Provider: "openai", JSON: json.RawMessage(`{}`)}}
