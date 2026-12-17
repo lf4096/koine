@@ -2,6 +2,7 @@ package gemini
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -343,6 +344,74 @@ func TestThinkingRawRoundTrip(t *testing.T) {
 	}
 	if parts[0]["thought"] != true || parts[0]["thoughtSignature"] != "c2ln" {
 		t.Errorf("thought part resend = %+v", parts[0])
+	}
+}
+
+func TestFirstToolCallCarriesSignature(t *testing.T) {
+	skip := base64.StdEncoding.EncodeToString([]byte("skip_thought_signature_validator"))
+	native := func(id, rawJSON string) *koine.ToolUseBlock {
+		return &koine.ToolUseBlock{ID: id, Name: "get_weather", Raw: &koine.ProviderRaw{Provider: Name, JSON: json.RawMessage(rawJSON)}}
+	}
+	foreign := func(id string) *koine.ToolUseBlock {
+		return &koine.ToolUseBlock{ID: id, Name: "get_weather", Input: json.RawMessage(`{"city":"SF"}`), Raw: &koine.ProviderRaw{Provider: "openai", JSON: json.RawMessage(`{}`)}}
+	}
+	cases := []struct {
+		name   string
+		blocks koine.Blocks
+		want   []any
+	}{
+		{"foreign call", koine.Blocks{foreign("a")}, []any{skip}},
+		{"foreign call after text", koine.Blocks{&koine.TextBlock{Text: "Checking."}, foreign("a")}, []any{nil, skip}},
+		{"foreign parallel calls", koine.Blocks{foreign("a"), foreign("b")}, []any{skip, nil}},
+		{"native call", koine.Blocks{
+			native("a", `{"functionCall":{"name":"get_weather"},"thoughtSignature":"c2ln"}`),
+		}, []any{"c2ln"}},
+		{"native parallel calls", koine.Blocks{
+			native("a", `{"functionCall":{"name":"get_weather"},"thoughtSignature":"c2ln"}`),
+			native("b", `{"functionCall":{"name":"get_weather"}}`),
+		}, []any{"c2ln", nil}},
+		{"native call without a signature", koine.Blocks{
+			native("a", `{"functionCall":{"name":"get_weather"}}`),
+		}, []any{nil}},
+		{"foreign call after a native one", koine.Blocks{
+			native("a", `{"functionCall":{"name":"get_weather"}}`), foreign("b"),
+		}, []any{nil, nil}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var body json.RawMessage
+			server := sseServer(t, &body, streamFixture...)
+			results := koine.Message{Role: koine.RoleTool}
+			for _, b := range tc.blocks {
+				if call, ok := b.(*koine.ToolUseBlock); ok {
+					results.Blocks = append(results.Blocks, koine.ToolResultText(call.ID, "sunny", false).Blocks...)
+				}
+			}
+			req := &koine.LanguageRequest{Messages: []koine.Message{koine.UserText("weather?"), {Role: koine.RoleAssistant, Blocks: tc.blocks}, results}}
+			if _, err := newTestModel(t, server.URL).Complete(context.Background(), req); err != nil {
+				t.Fatal(err)
+			}
+			var wire struct {
+				Contents []struct {
+					Parts []map[string]any `json:"parts"`
+				} `json:"contents"`
+			}
+			if err := json.Unmarshal(body, &wire); err != nil {
+				t.Fatal(err)
+			}
+			var got []any
+			for _, part := range wire.Contents[1].Parts {
+				got = append(got, part["thoughtSignature"])
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("model part signatures = %v, want %v", got, tc.want)
+			}
+			for _, part := range wire.Contents[2].Parts {
+				if part["thoughtSignature"] != nil {
+					t.Errorf("tool result part = %+v, want no signature", part)
+				}
+			}
+		})
 	}
 }
 

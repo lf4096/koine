@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Fixed
 
 - openai `ChatCompletionsModel` sends a tool call's `extra_content` back with the call, so tool loops with Gemini models over Chat Completions complete.
+- gemini and vertex send a placeholder thought signature on the first tool call of a message when another provider made it, so a conversation can switch from another provider to a Gemini model in the middle of a tool loop.
 
 ## [0.3.4] - 2026-11-26
 

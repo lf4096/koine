@@ -4,12 +4,18 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"google.golang.org/genai"
 
 	"github.com/lf4096/koine"
 )
+
+// skipThoughtSignature stands in for the thought signature of a tool call the
+// model did not make. Gemini signs only the first call of a message, and rejects
+// the request when that one has none.
+const skipThoughtSignature = "skip_thought_signature_validator"
 
 var effortLevels = map[koine.ThinkingEffort]genai.ThinkingLevel{
 	koine.ThinkingMinimal: genai.ThinkingLevelMinimal,
@@ -184,11 +190,15 @@ func (e *Engine) encodeAssistantParts(blocks koine.Blocks, toolNames map[string]
 					return nil, fmt.Errorf("tool call %q input: %w", blk.Name, err)
 				}
 			}
-			parts = append(parts, &genai.Part{FunctionCall: &genai.FunctionCall{
+			p := &genai.Part{FunctionCall: &genai.FunctionCall{
 				ID:   wireID(blk.ID),
 				Name: blk.Name,
 				Args: args,
-			}})
+			}}
+			if !slices.ContainsFunc(parts, func(p *genai.Part) bool { return p.FunctionCall != nil }) {
+				p.ThoughtSignature = []byte(skipThoughtSignature)
+			}
+			parts = append(parts, p)
 		case *koine.ImageBlock:
 			p := imagePart(blk)
 			if raw, ok := e.partFromRaw(blk.Raw); ok && raw.InlineData != nil && p.InlineData != nil {
